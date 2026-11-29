@@ -3,8 +3,7 @@ import os
 import zipfile
 from datetime import datetime
 
-from resources.lib.constants import ADDON_ID
-from resources.lib.backup_manifest import ARCHIVE_MANIFEST_NAME, ARCHIVE_ROOTS
+from resources.lib.constants import ADDON_ID, ARCHIVE_MANIFEST_NAME, ARCHIVE_ROOTS
 
 
 ARCHIVE_COMPRESSION_LEVEL = 6
@@ -33,54 +32,50 @@ def _is_excluded_backup_path(root_name, relative_path):
     return False
 
 
+def iter_backup_entries(root_name, source_root):
+    def raise_walk_error(exc):
+        raise BackupArchiveError(f"Could not read source path: {exc}") from exc
+
+    for current_root, dirnames, filenames in os.walk(source_root, onerror=raise_walk_error):
+        relative_root = os.path.relpath(current_root, source_root)
+        if relative_root == ".":
+            relative_root = ""
+
+        dirnames[:] = [
+            dirname
+            for dirname in dirnames
+            if not _is_excluded_backup_path(
+                root_name,
+                os.path.join(relative_root, dirname) if relative_root else dirname,
+            )
+        ]
+        filenames.sort()
+        for filename in filenames:
+            relative_path = os.path.join(relative_root, filename) if relative_root else filename
+            if _is_excluded_backup_path(root_name, relative_path):
+                continue
+            source_path = os.path.join(current_root, filename)
+            archive_path = f"{root_name}/{relative_path.replace(os.sep, '/')}"
+            try:
+                file_size = os.path.getsize(source_path)
+            except OSError as exc:
+                raise BackupArchiveError(
+                    f"Could not read source file for backup: {source_path} ({exc})"
+                )
+
+            yield {"source_path": source_path, "archive_path": archive_path, "size": file_size}
+
+
 def collect_backup_entries(runtime_paths):
-    entries = []
-    file_count = 0
-    source_bytes = 0
-
-    for root_name in ARCHIVE_ROOTS:
-        source_root = runtime_paths[root_name]
-        for current_root, dirnames, filenames in os.walk(source_root):
-            relative_root = os.path.relpath(current_root, source_root)
-            if relative_root == ".":
-                relative_root = ""
-
-            dirnames[:] = [
-                dirname
-                for dirname in dirnames
-                if not _is_excluded_backup_path(
-                    root_name,
-                    os.path.join(relative_root, dirname) if relative_root else dirname,
-                )
-            ]
-            filenames.sort()
-            for filename in filenames:
-                relative_path = os.path.join(relative_root, filename) if relative_root else filename
-                if _is_excluded_backup_path(root_name, relative_path):
-                    continue
-                source_path = os.path.join(current_root, filename)
-                archive_path = f"{root_name}/{relative_path.replace(os.sep, '/')}"
-                try:
-                    file_size = os.path.getsize(source_path)
-                except OSError as exc:
-                    raise BackupArchiveError(
-                        f"Could not read source file for backup: {source_path} ({exc})"
-                    )
-
-                entries.append(
-                    {
-                        "archive_path": archive_path,
-                        "size": file_size,
-                        "source_path": source_path,
-                    }
-                )
-                file_count += 1
-                source_bytes += file_size
-
+    entries = [
+        entry
+        for root in ARCHIVE_ROOTS
+        for entry in iter_backup_entries(root, runtime_paths[root])
+    ]
     return {
         "entries": entries,
-        "file_count": file_count,
-        "source_bytes": source_bytes,
+        "file_count": len(entries),
+        "source_bytes": sum(entry["size"] for entry in entries),
     }
 
 
@@ -98,22 +93,33 @@ def create_backup_archive(destination_path, collected_entries, manifest):
     archive_name = _format_backup_filename(manifest["created_timestamp"])
     archive_path = os.path.join(destination_path, archive_name)
 
+    created = False
+    complete = False
     try:
-        with zipfile.ZipFile(
-            archive_path,
-            "w",
-            compression=zipfile.ZIP_DEFLATED,
-            compresslevel=ARCHIVE_COMPRESSION_LEVEL,
-        ) as archive:
-            for entry in collected_entries["entries"]:
-                archive.write(entry["source_path"], entry["archive_path"])
-            archive.writestr(
-                ARCHIVE_MANIFEST_NAME,
-                json.dumps(manifest, indent=2, sort_keys=True),
-            )
-    except OSError as exc:
-        raise BackupArchiveError(f"Could not create backup archive: {archive_path} ({exc})")
-    except zipfile.BadZipFile as exc:
-        raise BackupArchiveError(f"Could not write backup archive: {archive_path} ({exc})")
+        with open(archive_path, "xb") as output:
+            created = True
+            with zipfile.ZipFile(
+                output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=ARCHIVE_COMPRESSION_LEVEL
+            ) as archive:
+                for entry in collected_entries["entries"]:
+                    archive.write(entry["source_path"], entry["archive_path"])
+                members = archive.infolist()
+                final_manifest = dict(
+                    manifest,
+                    file_count=len(members),
+                    uncompressed_byte_size=sum(member.file_size for member in members),
+                )
+                archive.writestr(ARCHIVE_MANIFEST_NAME, json.dumps(final_manifest, indent=2, sort_keys=True))
+        complete = True
+    except FileExistsError as exc:
+        raise BackupArchiveError(f"Backup archive already exists: {archive_path}") from exc
+    except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+        raise BackupArchiveError(f"Could not create backup archive: {archive_path} ({exc})") from exc
+    finally:
+        if created and not complete:
+            try:
+                os.remove(archive_path)
+            except OSError as exc:
+                raise BackupArchiveError(f"Could not remove incomplete backup: {archive_path} ({exc})") from exc
 
-    return archive_path
+    return archive_path, final_manifest

@@ -421,10 +421,10 @@ class MainWindow(xbmcgui.WindowXMLDialog):
                 )
                 return
             cleaned_count = sum(
-                1 for result in cleanup_results if result["status"] == "cleaned"
+                1 for result in cleanup_results if result["status"] == "removed"
             )
             skipped_count = sum(
-                1 for result in cleanup_results if result["status"] == "missing"
+                1 for result in cleanup_results if result["status"] == "skipped"
             )
             log.info(
                 "Cleanup completed before backup: "
@@ -448,13 +448,8 @@ class MainWindow(xbmcgui.WindowXMLDialog):
                     cleanup_selections=self._cleanup_selections,
                     cleanup_results=cleanup_results,
                 )
-                log.info(
-                    "Backup manifest built: "
-                    f"file_count={manifest['file_count']} "
-                    f"uncompressed_byte_size={manifest['uncompressed_byte_size']}"
-                )
                 progress.update(85, "Writing backup archive.")
-                archive_path = create_backup_archive(
+                archive_path, manifest = create_backup_archive(
                     preflight["destination_path"],
                     collected_entries,
                     manifest,

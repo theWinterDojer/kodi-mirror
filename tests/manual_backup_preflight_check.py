@@ -62,6 +62,15 @@ def main():
         assert success["file_count"] == 2
         assert success["source_bytes"] == len("userdata") + len("addons")
 
+        for root in runtime_paths.values():
+            for destination in (root, os.path.join(root, "Backup")):
+                try:
+                    run_backup_preflight(runtime_paths, dict(destination_state, path=destination))
+                except BackupPreflightError as exc:
+                    assert destination in str(exc)
+                else:
+                    raise AssertionError("Nested destination accepted")
+
         try:
             run_backup_preflight(
                 {

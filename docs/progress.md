@@ -72,6 +72,7 @@ Implementation defaults locked for v1:
 - minimum target: Kodi 20+
 - packaging format: Kodi addon zip containing a top-level `script.kodi.mirror/` folder with `addon.xml` inside it
 - restore mode: best-effort live restore while KodiMirror is running
+- 2026-11-29 hardening decision: retain live overwrite-only restore. Replace each file only after its archive member has been copied successfully. Skip linked descendants and file/directory conflicts.
 
 ### Source Path Strategy
 
@@ -960,6 +961,11 @@ Open items to resolve before implementation starts:
 - `Restore selection performance`: kept `backup_manifest.json` as the required Kodi Mirror archive contract while leaving platform and Kodi-version differences as warning-only behavior
 - `Restore selection performance`: narrowed live-restore skip handling so concrete file and archive read failures are reported as skipped results, while unexpected internal runtime failures now propagate instead of being mislabeled as normal restore skips
 - `Restore selection performance`: compiled the updated restore modules and revalidated archive selection, restore preflight, normal live restore, and skip handling with `python3 -m py_compile resources/lib/restore_archive.py resources/lib/restore_live.py tests/manual_restore_live_skip_check.py`, `python3 tests/manual_restore_archive_check.py`, `python3 tests/manual_restore_preflight_check.py`, `python3 tests/manual_restore_live_check.py`, and `python3 tests/manual_restore_live_skip_check.py`
+
+### 2026-11-29
+
+- Hardened per-file live replacement, backup ZIP creation, destination validation, source traversal, manifest totals, and cleanup reporting.
+- All 19 local checks pass, including interrupted writes, archive collisions, and protected restore destinations. Before release, verify locked-file replacement on Windows and backup destination handling on Android or Fire TV. Cross-platform warning QA remains open under CP-026.
 
 ## Session Handoff
 

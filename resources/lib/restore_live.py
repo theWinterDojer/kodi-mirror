@@ -2,7 +2,10 @@ import ntpath
 import os
 import posixpath
 import shutil
+import stat
+import tempfile
 import zipfile
+import zlib
 
 from resources.lib.constants import ADDON_ID, ARCHIVE_MANIFEST_NAME
 
@@ -24,6 +27,7 @@ LIVE_RESTORE_SKIP_EXCEPTIONS = (
     EOFError,
     NotImplementedError,
     zipfile.BadZipFile,
+    zlib.error,
 )
 
 
@@ -50,7 +54,7 @@ def _normalize_archive_member(name):
         raise RestoreLiveError(f"Backup archive entry is not safe to restore: {name}")
 
     for segment in normalized.split("/"):
-        if segment in (".", ".."):
+        if segment in (".", "..") or (os.name == "nt" and ":" in segment):
             raise RestoreLiveError(f"Backup archive entry is not safe to restore: {name}")
 
     first_segment = normalized.split("/", 1)[0]
@@ -68,12 +72,12 @@ def _normalize_archive_member(name):
 
 
 def _is_excluded_restore_path(root_name, relative_path):
-    normalized_path = os.path.normpath(relative_path or "")
+    normalized_path = os.path.normcase(os.path.normpath(relative_path or ""))
     if normalized_path in ("", "."):
         return False
 
     for excluded_prefix in EXCLUDED_RESTORE_PATHS.get(root_name, ()):
-        normalized_prefix = os.path.normpath(excluded_prefix)
+        normalized_prefix = os.path.normcase(os.path.normpath(excluded_prefix))
         if normalized_path == normalized_prefix:
             return True
         if normalized_path.startswith(normalized_prefix + os.sep):
@@ -93,22 +97,34 @@ def _record_skip(summary, archive_path, target_path, reason):
         )
 
 
-def _ensure_directory(path):
-    filesystem_path = _filesystem_path(path)
-    if os.path.islink(filesystem_path):
-        os.remove(filesystem_path)
-    elif os.path.exists(filesystem_path) and not os.path.isdir(filesystem_path):
-        os.remove(filesystem_path)
-    os.makedirs(filesystem_path, exist_ok=True)
+def _check_destination(root, relative_path):
+    current = root
+    for part in relative_path.split(os.sep):
+        current = os.path.join(current, part)
+        try:
+            info = os.lstat(_filesystem_path(current))
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise OSError(f"Linked restore path: {current}")
 
 
 def _copy_archive_member(source_handle, destination_path):
-    with open(_filesystem_path(destination_path), "wb") as destination_handle:
-        while True:
-            chunk = source_handle.read(1024 * 1024)
-            if not chunk:
-                break
-            destination_handle.write(chunk)
+    destination_path = _filesystem_path(destination_path)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(destination_path), delete=False) as handle:
+            temporary_path = handle.name
+            shutil.copyfileobj(source_handle, handle, length=1024 * 1024)
+        if os.name != "nt" and os.path.isfile(destination_path):
+            shutil.copymode(destination_path, temporary_path)
+        os.replace(temporary_path, destination_path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            os.remove(temporary_path)
 
 
 def apply_live_restore(runtime_paths, preflight, progress_callback=None):
@@ -123,56 +139,39 @@ def apply_live_restore(runtime_paths, preflight, progress_callback=None):
     try:
         with zipfile.ZipFile(archive_path, "r") as archive:
             archive_infos = archive.infolist()
-            total_entries = len(archive_infos)
-            for entry_index, archive_info in enumerate(archive_infos, 1):
+            members = []
+            for archive_info in archive_infos:
+                name = _normalize_archive_member(archive_info.filename)
+                root_name, _, remainder = name.partition("/")
+                if name == ARCHIVE_MANIFEST_NAME:
+                    continue
+                if root_name not in REQUIRED_ARCHIVE_ROOTS or (not remainder and not archive_info.is_dir()):
+                    raise RestoreLiveError(f"Unsupported restore entry: {name}")
+                if remainder:
+                    members.append((archive_info, name, root_name, os.path.normpath(remainder)))
+
+            total_entries = len(members)
+            for entry_index, (archive_info, normalized_name, root_name, relative_path) in enumerate(members, 1):
                 if progress_callback is not None:
                     progress_callback(entry_index, total_entries, archive_info.filename)
-
-                normalized_name = _normalize_archive_member(archive_info.filename)
-                if not normalized_name or normalized_name == ARCHIVE_MANIFEST_NAME:
-                    continue
-
-                root_name, _, remainder = normalized_name.partition("/")
-                if root_name not in REQUIRED_ARCHIVE_ROOTS:
-                    raise RestoreLiveError(
-                        f"Backup archive contains an unsupported entry: {normalized_name}"
-                    )
-
-                relative_path = os.path.normpath(remainder) if remainder else ""
                 if _is_excluded_restore_path(root_name, relative_path):
                     continue
 
                 target_root = target_root_paths[root_name]
-                destination_path = os.path.normpath(
-                    os.path.join(target_root, *normalized_name.split("/")[1:])
-                )
+                destination_path = os.path.join(target_root, relative_path)
                 if os.path.commonpath([target_root, destination_path]) != target_root:
                     raise RestoreLiveError(
                         f"Backup archive entry is not safe to restore: {normalized_name}"
                     )
 
-                if archive_info.is_dir():
-                    if not relative_path:
-                        continue
-                    try:
-                        _ensure_directory(destination_path)
-                    except OSError as exc:
-                        _record_skip(summary, normalized_name, destination_path, exc)
-                    continue
-
                 try:
-                    parent_path = os.path.dirname(destination_path)
-                    if parent_path:
-                        _ensure_directory(parent_path)
-
-                    filesystem_destination_path = _filesystem_path(destination_path)
-                    if os.path.isdir(filesystem_destination_path) and not os.path.islink(
-                        filesystem_destination_path
-                    ):
-                        shutil.rmtree(filesystem_destination_path)
-                    elif os.path.islink(filesystem_destination_path):
-                        os.remove(filesystem_destination_path)
-
+                    _check_destination(target_root, relative_path)
+                    if archive_info.is_dir():
+                        os.makedirs(_filesystem_path(destination_path), exist_ok=True)
+                        continue
+                    if os.path.isdir(_filesystem_path(destination_path)):
+                        raise IsADirectoryError(f"Existing directory: {destination_path}")
+                    os.makedirs(_filesystem_path(os.path.dirname(destination_path)), exist_ok=True)
                     with archive.open(archive_info, "r") as source_handle:
                         _copy_archive_member(source_handle, destination_path)
                 except LIVE_RESTORE_SKIP_EXCEPTIONS as exc:

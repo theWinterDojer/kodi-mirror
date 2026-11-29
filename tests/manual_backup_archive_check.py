@@ -48,7 +48,7 @@ def main():
         ensure_file(os.path.join(userdata_path, "guisettings.xml"), "userdata")
         ensure_file(os.path.join(addons_path, "plugin.video.example", "addon.xml"), "addon")
 
-        from resources.lib.backup_engine import collect_backup_entries, create_backup_archive
+        from resources.lib.backup_engine import BackupArchiveError, collect_backup_entries, create_backup_archive
 
         manifest_module = load_manifest_module()
         collected = collect_backup_entries(
@@ -72,7 +72,8 @@ def main():
             ],
             created_timestamp="2026-03-15T12:00:00Z",
         )
-        archive_path = create_backup_archive(destination_path, collected, manifest)
+        ensure_file(os.path.join(userdata_path, "guisettings.xml"), "changed after collection")
+        archive_path, saved_manifest = create_backup_archive(destination_path, collected, manifest)
 
         assert os.path.basename(archive_path) == "KodiBackup-20260315-120000.zip"
         with zipfile.ZipFile(archive_path, "r") as archive:
@@ -84,10 +85,39 @@ def main():
             ]
             manifest_data = json.loads(archive.read("backup_manifest.json").decode("utf-8"))
             assert manifest_data["file_count"] == 2
-            assert manifest_data["uncompressed_byte_size"] == len("userdata") + len("addon")
+            assert manifest_data["uncompressed_byte_size"] == sum(
+                member.file_size for member in archive.infolist() if member.filename != "backup_manifest.json"
+            )
+            assert manifest_data == saved_manifest
             assert manifest_data["cleanup_selections_applied"] == [
                 {"id": "thumbnails", "label": "Thumbnail cache", "status": "removed"}
             ]
+
+        with open(archive_path, "rb") as handle:
+            original = handle.read()
+        try:
+            create_backup_archive(destination_path, collected, manifest)
+        except BackupArchiveError as exc:
+            assert "already exists" in str(exc)
+        else:
+            raise AssertionError("Expected archive collision")
+        with open(archive_path, "rb") as handle:
+            assert handle.read() == original
+
+        os.remove(collected["entries"][-1]["source_path"])
+        manifest["created_timestamp"] = "2026-03-15T12:00:01Z"
+        try:
+            create_backup_archive(destination_path, collected, manifest)
+        except BackupArchiveError:
+            assert os.listdir(destination_path) == [os.path.basename(archive_path)]
+        else:
+            raise AssertionError("Expected failed archive write")
+        try:
+            collect_backup_entries({"userdata": userdata_path, "addons": os.path.join(temp_root, "absent")})
+        except BackupArchiveError as exc:
+            assert "absent" in str(exc)
+        else:
+            raise AssertionError("Missing source directory silently skipped")
     finally:
         shutil.rmtree(temp_root)
 

@@ -1,3 +1,5 @@
+from pathlib import Path
+from unittest.mock import patch
 import os
 import shutil
 import sys
@@ -87,6 +89,20 @@ def main():
         corrupt_skipped_entry = corrupt_result["skipped_entries"][0]
         assert corrupt_skipped_entry["archive_path"] == "addons/plugin.video.example/addon.xml"
         assert "forced bad member" in corrupt_skipped_entry["reason"]
+
+        target = Path(runtime_paths["userdata"]) / "guisettings.xml"
+        target.write_bytes(b"original")
+
+        def interrupted_copy(source, output, length):
+            output.write(source.read(1))
+            raise EOFError("interrupted read")
+
+        with patch.object(shutil, "copyfileobj", interrupted_copy):
+            interrupted = restore_live.apply_live_restore(runtime_paths, preflight)
+        assert interrupted["skipped_file_count"] == 2
+        assert target.read_bytes() == b"original"
+        assert list(target.parent.iterdir()) == [target]
+        assert not list((Path(runtime_paths["addons"]) / "plugin.video.example").iterdir())
 
         def runtime_failure_copy(source_handle, destination_path):
             if destination_path.endswith(os.path.join("plugin.video.example", "addon.xml")):

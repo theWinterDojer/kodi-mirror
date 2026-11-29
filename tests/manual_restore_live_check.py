@@ -1,3 +1,4 @@
+from pathlib import Path
 import os
 import shutil
 import sys
@@ -10,7 +11,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from resources.lib.restore_archive import validate_restore_archive
-from resources.lib.restore_live import apply_live_restore
+from resources.lib.restore_live import RestoreLiveError, apply_live_restore
 from resources.lib.restore_preflight import run_restore_preflight
 
 
@@ -70,6 +71,30 @@ def main():
         assert not os.path.exists(
             os.path.join(runtime_paths["userdata"], "addon_data", "script.kodi.mirror")
         )
+
+        userdata = Path(runtime_paths["userdata"])
+        occupied = userdata / "existing"
+        occupied.mkdir()
+        sentinel = occupied / "keep"
+        sentinel.write_bytes(b"original")
+        members = {"userdata/existing": "file", "userdata/old.txt/child": "child"}
+        if os.name != "nt":
+            (userdata / "linked").symlink_to(occupied, target_is_directory=True)
+            members["userdata/linked/nested/file"] = "skip"
+        write_zip(archive_path, members)
+        result = apply_live_restore(runtime_paths, preflight)
+        assert result["skipped_file_count"] == len(members)
+        assert sentinel.read_bytes() == b"original"
+        assert list(occupied.iterdir()) == [sentinel]
+        assert (userdata / "old.txt").read_bytes() == b"keep-me"
+
+        write_zip(archive_path, {"userdata/early": "early", "addons": "file"})
+        try:
+            apply_live_restore(runtime_paths, preflight)
+        except RestoreLiveError:
+            assert not (userdata / "early").exists()
+        else:
+            raise AssertionError("Root-only file accepted")
     finally:
         shutil.rmtree(temp_root)
 
