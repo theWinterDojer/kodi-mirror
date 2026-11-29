@@ -985,7 +985,7 @@ Latest state:
 - Live restore still treats concrete file and archive read failures as best-effort skipped results, but no longer hides unexpected internal runtime failures as normal skipped-file cases.
 - User-facing metadata and branding now use `Kodi Mirror`, and the addon zip includes the packaged icon at `resources/icon.png`.
 - Addon metadata and README now describe the product as optimized for D-pad controls rather than `remote-friendly`, so the wording is clearer for backup-path discussions.
-- Packaging continues to produce `dist/script.kodi.mirror-0.1.0.zip` with the correct top-level addon-folder layout.
+- Packaging for the 0.1.1 patch produces `dist/script.kodi.mirror-0.1.1.zip` with the correct top-level addon-folder layout.
 - The repo now has an evergreen `README.md` with install and usage instructions, current operational notes, and the Android `Allow management of all files` permissions note for missing backup visibility.
 - `AGENTS.md` now codifies the Kodi-specific UI/runtime lessons from this session so future edits preserve explicit remote navigation, contained text layouts, and defensive browse-cancel handling.
 - Open work is now concentrated on `CP-026` and `CP-027`.

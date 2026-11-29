@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <addon id="script.kodi.mirror"
        name="Kodi Mirror"
-       version="0.1.0"
+       version="0.1.1"
        provider-name="dojer">
   <requires>
     <import addon="xbmc.python" version="3.0.1"/>
@@ -18,6 +18,6 @@
     <assets>
       <icon>resources/icon.png</icon>
     </assets>
-    <news>Initial packaging baseline.</news>
+    <news>Protect existing backups and live files during failed writes. Report archive totals from the files actually backed up.</news>
   </extension>
 </addon>

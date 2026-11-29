@@ -3,6 +3,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,10 +18,11 @@ def main():
     output_dir = tempfile.mkdtemp(prefix="kodimirror-package-")
     try:
         archive_path = build_addon_zip(output_dir)
-        assert os.path.basename(archive_path) == "script.kodi.mirror-0.1.0.zip"
         assert os.path.isfile(archive_path)
 
         with zipfile.ZipFile(archive_path, "r") as archive:
+            metadata = ET.fromstring(archive.read("script.kodi.mirror/addon.xml"))
+            assert os.path.basename(archive_path) == f"script.kodi.mirror-{metadata.attrib['version']}.zip"
             names = set(archive.namelist())
             root_entries = {name.split("/", 1)[0] for name in names}
             assert root_entries == {"script.kodi.mirror"}
